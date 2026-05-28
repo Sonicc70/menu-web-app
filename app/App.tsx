@@ -1,10 +1,16 @@
+'use client';
+
 import { useState, useCallback } from 'react';
 import { FileUpload } from './components/FileUpload';
 import { MenuDisplay } from './components/MenuDisplay';
 import { processFile } from './utils/fileProcessor';
-import { extractMenuBoth, OpenRouterError } from './api/openRouter';
+import {
+  extractMenuBoth,
+  OpenRouterError,
+  type ExtractFormat,
+  type ExtractOptions,
+} from './api/openRouter';
 import type { AppState, FileItem, MenuData, MenuDataV2 } from './types';
-import './App.css';
 
 const INITIAL_STATE: AppState = {
   status: 'idle',
@@ -29,14 +35,32 @@ function mergeMenuData(files: FileItem[]): MenuData {
   const merged: MenuData = [];
   const categoryMap = new Map<string, number>();
   for (const file of files) {
-    if (file.status !== 'success' || !file.menu) continue;
-    for (const category of file.menu) {
+    if (file.status !== 'success') continue;
+
+    const categories: MenuData | null =
+      file.menu ??
+      file.menuV2?.map((category) => ({
+        title: category.name,
+        entries: category.menuItems.map((item) => ({
+          title: item.title,
+          price: item.price,
+          description: item.description,
+        })),
+      })) ??
+      null;
+
+    if (!categories) continue;
+
+    for (const category of categories) {
       const key = category.title.trim().toLowerCase();
       if (categoryMap.has(key)) {
-        merged[categoryMap.get(key)!].entries.push(...category.entries);
+        merged[categoryMap.get(key)!].entries.push(...category.entries.map((entry) => ({ ...entry })));
       } else {
         categoryMap.set(key, merged.length);
-        merged.push({ title: category.title, entries: [...category.entries] });
+        merged.push({
+          title: category.title,
+          entries: category.entries.map((entry) => ({ ...entry })),
+        });
       }
     }
   }
@@ -47,14 +71,35 @@ function mergeMenuDataV2(files: FileItem[]): MenuDataV2 {
   const merged: MenuDataV2 = [];
   const categoryMap = new Map<string, number>();
   for (const file of files) {
-    if (file.status !== 'success' || !file.menuV2) continue;
-    for (const category of file.menuV2) {
+    if (file.status !== 'success') continue;
+
+    const categories: MenuDataV2 | null =
+      file.menuV2 ??
+      file.menu?.map((category, categoryIndex) => ({
+        uuid: null,
+        key: null,
+        name: category.title,
+        position: categoryIndex,
+        menuItems: category.entries.map((entry, itemIndex) => ({
+          uuid: null,
+          key: null,
+          position: itemIndex,
+          title: entry.title,
+          description: entry.description,
+          price: entry.price,
+        })),
+      })) ??
+      null;
+
+    if (!categories) continue;
+
+    for (const category of categories) {
       const key = category.name.trim().toLowerCase();
       if (categoryMap.has(key)) {
         const idx = categoryMap.get(key)!;
         const offset = merged[idx].menuItems.length;
         merged[idx].menuItems.push(
-          ...category.menuItems.map((item) => ({ ...item, position: offset + item.position }))
+          ...category.menuItems.map((item, itemIndex) => ({ ...item, position: offset + itemIndex }))
         );
       } else {
         categoryMap.set(key, merged.length);
@@ -63,7 +108,7 @@ function mergeMenuDataV2(files: FileItem[]): MenuDataV2 {
           key: null,
           name: category.name,
           position: merged.length,
-          menuItems: category.menuItems.map((item) => ({ ...item })),
+          menuItems: category.menuItems.map((item, itemIndex) => ({ ...item, position: itemIndex })),
         });
       }
     }
@@ -74,10 +119,7 @@ function mergeMenuDataV2(files: FileItem[]): MenuDataV2 {
 // ─── Component ────────────────────────────────────────────────────────────────
 export default function App() {
   const [state, setState] = useState<AppState>(INITIAL_STATE);
-  const [enableJson, setEnableJson] = useState(true);
-  const [enableJsonV2, setEnableJsonV2] = useState(true);
-
-  const noneEnabled = !enableJson && !enableJsonV2;
+  const [outputFormat, setOutputFormat] = useState<ExtractFormat>('v2');
 
   const handleFilesSelect = useCallback((incoming: File[]) => {
     setState((prev) => {
@@ -102,7 +144,7 @@ export default function App() {
 
   // ─── Process a single file ─────────────────────────────────────────────────
   const processSingleFile = useCallback(
-    async (item: FileItem, opts: { enableJson: boolean; enableJsonV2: boolean }) => {
+    async (item: FileItem, opts: ExtractOptions) => {
       setState((prev) => ({
         ...prev,
         files: prev.files.map((f) =>
@@ -158,23 +200,23 @@ export default function App() {
     });
 
     const toProcess = state.files.filter((f) => f.status === 'pending');
-    const opts = { enableJson, enableJsonV2 };
+    const opts = { format: outputFormat };
 
     for (const item of toProcess) {
       await processSingleFile(item, opts);
     }
 
     setState((prev) => ({ ...prev, status: 'done' }));
-  }, [state.files, enableJson, enableJsonV2, processSingleFile]);
+  }, [state.files, outputFormat, processSingleFile]);
 
   // ─── Retry a single failed file ───────────────────────────────────────────
   const handleRetryFile = useCallback(
     async (id: string) => {
       const item = state.files.find((f) => f.id === id);
       if (!item) return;
-      await processSingleFile(item, { enableJson, enableJsonV2 });
+      await processSingleFile(item, { format: outputFormat });
     },
-    [state.files, enableJson, enableJsonV2, processSingleFile]
+    [state.files, outputFormat, processSingleFile]
   );
 
   const handleReset = useCallback(() => {
@@ -209,6 +251,8 @@ export default function App() {
   const errorCount = files.filter((f) => f.status === 'error').length;
   const isExtracting = processingCount > 0;
   const hasSuccesses = successCount > 0;
+  const enableJson = files.some((f) => f.status === 'success' && f.menu);
+  const enableJsonV2 = files.some((f) => f.status === 'success' && f.menuV2);
 
   const mergedMenu = mergeMenuData(files);
   const mergedMenuV2 = mergeMenuDataV2(files);
@@ -219,7 +263,7 @@ export default function App() {
       <header className="app-header">
         <div className="logo-mark">▤</div>
         <div>
-          <h1 className="app-title">Menu Extractor</h1>
+          <h1 className="app-title">Schemafy</h1>
         </div>
       </header>
 
@@ -257,7 +301,6 @@ export default function App() {
                     </button>
                   )}
                 </div>
-
                 <div className="file-queue-list">
                   {files.map((item) => (
                     <div key={item.id} className={`file-queue-item status-${item.status}`}>
@@ -342,23 +385,25 @@ export default function App() {
             {pendingCount > 0 && !isExtracting && (
               <div className="extract-panel">
                 <div className="format-toggles">
-                  <span className="format-toggles-label">Output formats</span>
-                  <label className={`format-toggle ${enableJson ? 'enabled' : ''}`}>
+                  <span className="format-toggles-label">Output format</span>
+                  <label className={`format-toggle ${outputFormat === 'v1' ? 'enabled' : ''}`}>
                     <input
-                      type="checkbox"
-                      checked={enableJson}
-                      onChange={(e) => setEnableJson(e.target.checked)}
+                      type="radio"
+                      name="output-format"
+                      checked={outputFormat === 'v1'}
+                      onChange={() => setOutputFormat('v1')}
                     />
                     <span className="format-toggle-pill">
                       <span className="format-toggle-dot" />
                       JSON
                     </span>
                   </label>
-                  <label className={`format-toggle ${enableJsonV2 ? 'enabled' : ''}`}>
+                  <label className={`format-toggle ${outputFormat === 'v2' ? 'enabled' : ''}`}>
                     <input
-                      type="checkbox"
-                      checked={enableJsonV2}
-                      onChange={(e) => setEnableJsonV2(e.target.checked)}
+                      type="radio"
+                      name="output-format"
+                      checked={outputFormat === 'v2'}
+                      onChange={() => setOutputFormat('v2')}
                     />
                     <span className="format-toggle-pill">
                       <span className="format-toggle-dot" />
@@ -366,18 +411,13 @@ export default function App() {
                     </span>
                   </label>
                 </div>
+                {/*
 
-                {noneEnabled && (
-                  <p className="format-warn">
                     ⚠ Select at least one output format before extracting.
-                  </p>
-                )}
 
-                <button
-                  className="extract-btn"
-                  onClick={handleExtract}
-                  disabled={noneEnabled}
-                >
+                */}
+
+                <button className="extract-btn" onClick={handleExtract}>
                   <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
                     <path d="M9 3v9M5.5 8.5L9 12l3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
                     <path d="M3 15h12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
@@ -429,7 +469,7 @@ export default function App() {
       </main>
 
       <footer className="app-footer">
-        <span>Powered by Menu Extractor · Images processed client-side</span>
+        <span>Powered by Schemafy · Images processed client-side</span>
       </footer>
     </div>
   );

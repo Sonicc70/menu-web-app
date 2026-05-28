@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import type {
   FileItem,
   MenuCategory,
@@ -8,8 +8,15 @@ import type {
   MenuEntry,
   MenuItemV2,
 } from '../types';
-import Swiper from 'swiper';
-import { FreeMode, Mousewheel } from 'swiper/modules';
+import {
+  downloadTextFile,
+  menuToCsv,
+  menuV2ToCsv,
+  sanitizeFileStem,
+  type ExportSource,
+} from '../utils/menuExport';
+import { EditableField } from './EditableField';
+import { SwipeableTabs } from './SwipeableTabs';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -54,171 +61,7 @@ type DropTarget =
   | { kind: 'v2'; categoryIndex: number; itemIndex: number; placement: 'before' | 'after' };
 
 // ─── EditableField ────────────────────────────────────────────────────────────
-// Renders as a <span> at rest; switches to <input> or <textarea> on click.
-// Commits on blur or Enter (single-line), discards on Escape.
-
-interface EditableFieldProps {
-  value: string | number | null;
-  placeholder?: string;
-  className?: string;
-  multiline?: boolean;
-  onCommit: (value: string) => void;
-}
-
-function EditableField({
-  value,
-  placeholder,
-  className,
-  multiline,
-  onCommit,
-}: EditableFieldProps) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const display = value !== null && value !== undefined ? String(value) : '';
-
-  function startEdit() {
-    setDraft(display);
-    setEditing(true);
-  }
-
-  useEffect(() => {
-    if (!editing) return;
-    if (multiline) {
-      textareaRef.current?.focus();
-    } else {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    }
-  }, [editing, multiline]);
-
-  function commit() {
-    setEditing(false);
-    onCommit(draft);
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Enter' && !multiline) { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { setEditing(false); }
-  }
-
-  if (editing) {
-    const shared = {
-      value: draft,
-      placeholder,
-      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-        setDraft(e.target.value),
-      onBlur: commit,
-      onKeyDown: handleKeyDown,
-      className: `editable-input${multiline ? ' multiline' : ''} ${className ?? ''}`,
-    };
-    return multiline
-      ? <textarea ref={textareaRef} {...shared} rows={2} />
-      : <input ref={inputRef} {...shared} />;
-  }
-
-  return (
-    <span
-      className={`editable-span ${className ?? ''} ${!display ? 'is-placeholder' : ''}`}
-      onClick={startEdit}
-      title="Click to edit"
-    >
-      {display || placeholder || ''}
-    </span>
-  );
-}
-
 // ─── Single Menu View ─────────────────────────────────────────────────────────
-type ExportSource =
-  | {
-      kind: 'v1';
-      label: 'JSON';
-      slug: 'menu';
-      jsonText: string;
-      csvText: string;
-    }
-  | {
-      kind: 'v2';
-      label: 'JSON V2';
-      slug: 'menu-v2';
-      jsonText: string;
-      csvText: string;
-    };
-
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const text = value === null || value === undefined ? '' : String(value);
-  const escaped = text.replace(/"/g, '""');
-  return /[",\r\n]/.test(text) ? `"${escaped}"` : escaped;
-}
-
-function buildCsv(rows: Array<Array<string | number | null | undefined>>): string {
-  return rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
-}
-
-function menuToCsv(menu: MenuData): string {
-  const rows: Array<Array<string | number | null | undefined>> = [
-    ['category', 'item', 'description', 'price', 'category_position', 'item_position'],
-  ];
-
-  menu.forEach((category, categoryIndex) => {
-    category.entries.forEach((entry, itemIndex) => {
-      rows.push([
-        category.title,
-        entry.title,
-        entry.description,
-        entry.price,
-        categoryIndex,
-        itemIndex,
-      ]);
-    });
-  });
-
-  return buildCsv(rows);
-}
-
-function menuV2ToCsv(menuV2: MenuDataV2): string {
-  const rows: Array<Array<string | number | null | undefined>> = [
-    ['category', 'item', 'description', 'price', 'category_position', 'item_position'],
-  ];
-
-  menuV2.forEach((category) => {
-    category.menuItems.forEach((item) => {
-      rows.push([
-        category.name,
-        item.title,
-        item.description,
-        item.price,
-        category.position,
-        item.position,
-      ]);
-    });
-  });
-
-  return buildCsv(rows);
-}
-
-function sanitizeFileStem(fileName: string): string {
-  const withoutExtension = fileName.replace(/\.[^./\\]+$/, '').trim();
-  const slug = withoutExtension
-    .replace(/[^a-z0-9]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-
-  return slug || 'menu';
-}
-
-function downloadTextFile(fileName: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = fileName;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
-}
-
 function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   const next = [...items];
   const [moved] = next.splice(fromIndex, 1);
@@ -254,24 +97,29 @@ function SingleMenuView({
       ? defaultTab
       : activeTab;
 
-  const exportSource: ExportSource | null =
-    resolvedTab === 'jsonv2' && menuV2
-      ? {
-          kind: 'v2',
-          label: 'JSON V2',
-          slug: 'menu-v2',
-          jsonText: JSON.stringify(menuV2, null, 2),
-          csvText: menuV2ToCsv(menuV2),
-        }
-      : resolvedTab === 'json' && menu
-      ? {
-          kind: 'v1',
-          label: 'JSON',
-          slug: 'menu',
-          jsonText: JSON.stringify(menu, null, 2),
-          csvText: menuToCsv(menu),
-        }
-      : null;
+  const exportSource: ExportSource | null = useMemo(() => {
+    if (resolvedTab === 'jsonv2' && menuV2) {
+      return {
+        kind: 'v2',
+        label: 'JSON V2',
+        slug: 'menu-v2',
+        jsonText: JSON.stringify(menuV2, null, 2),
+        csvText: menuV2ToCsv(menuV2),
+      };
+    }
+
+    if (resolvedTab === 'json' && menu) {
+      return {
+        kind: 'v1',
+        label: 'JSON',
+        slug: 'menu',
+        jsonText: JSON.stringify(menu, null, 2),
+        csvText: menuToCsv(menu),
+      };
+    }
+
+    return null;
+  }, [menu, menuV2, resolvedTab]);
 
   const handleCopy = useCallback(() => {
     if (!exportSource) return;
@@ -517,6 +365,7 @@ function SingleMenuView({
             {previewItems.map((item, i) => (
               <div key={i} className="source-image-wrapper">
                 {item.label && <div className="source-image-label">{item.label}</div>}
+                {/* eslint-disable-next-line @next/next/no-img-element -- User-uploaded data URLs cannot be optimized by next/image. */}
                 <img src={item.url} alt={item.label ?? `Source ${i + 1}`}
                   className="source-image" draggable={false} />
               </div>
@@ -612,9 +461,12 @@ function SingleMenuView({
                               value={entry.price}
                               className="entry-price"
                               placeholder="—"
-                              onCommit={(val) =>
-                                updateV1Entry(ci, ei, { price: val || null })
-                              }
+                              onCommit={(val) => {
+                                const parsed = parseFloat(val);
+                                updateV1Entry(ci, ei, {
+                                  price: val && !isNaN(parsed) ? parsed : null,
+                                });
+                              }}
                             />
                             <button
                               className="delete-entry-btn"
@@ -793,7 +645,7 @@ function SingleMenuView({
                               <span className="entry-desc">{entry.description}</span>
                             )}
                           </div>
-                          {entry.price && (
+                          {entry.price !== null && (
                             <span className="entry-price">{entry.price}</span>
                           )}
                         </div>
@@ -933,54 +785,50 @@ function SingleMenuView({
 }
 
 // ─── Swipeable File Tabs ───────────────────────────────────────────────────────
-interface SwipeableTabsProps {
-  children: React.ReactNode;
-  itemCount: number;
+// ─── Menu Display ─────────────────────────────────────────────────────────────
+interface MergedMenuViewProps {
+  mergedMenu: MenuData;
+  mergedMenuV2: MenuDataV2;
+  fileCount: number;
+  enableJson: boolean;
+  enableJsonV2: boolean;
+  previewItems: PreviewItem[];
 }
 
-function SwipeableTabs({ children, itemCount }: SwipeableTabsProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const swiperRef = useRef<Swiper | null>(null);
-
-  useEffect(() => {
-    if (!containerRef.current) return;
-    if (swiperRef.current) { swiperRef.current.destroy(true, true); swiperRef.current = null; }
-    swiperRef.current = new Swiper(containerRef.current, {
-      modules: [FreeMode, Mousewheel],
-      slidesPerView: 'auto',
-      freeMode: { enabled: true, momentum: true, momentumRatio: 0.6, momentumVelocityRatio: 0.6 },
-      mousewheel: { enabled: true, forceToAxis: true, sensitivity: 1 },
-      grabCursor: true,
-      simulateTouch: true,
-      touchStartPreventDefault: false,
-    });
-    return () => { swiperRef.current?.destroy(true, true); swiperRef.current = null; };
-  }, [itemCount]);
+function MergedMenuView({
+  mergedMenu,
+  mergedMenuV2,
+  fileCount,
+  enableJson,
+  enableJsonV2,
+  previewItems,
+}: MergedMenuViewProps) {
+  const [mergedMenuState, setMergedMenuState] = useState<MenuData>(mergedMenu);
+  const [mergedMenuV2State, setMergedMenuV2State] = useState<MenuDataV2>(mergedMenuV2);
 
   return (
-    <div ref={containerRef} className="swiper menu-tabs-swiper">
-      <div className="swiper-wrapper menu-file-tabs">{children}</div>
-    </div>
+    <SingleMenuView
+      menu={enableJson ? mergedMenuState : null}
+      menuV2={enableJsonV2 ? mergedMenuV2State : null}
+      fileName="combined"
+      label={`Combined from ${fileCount} files`}
+      enableJson={enableJson}
+      enableJsonV2={enableJsonV2}
+      previewItems={previewItems}
+      onUpdateMenu={null}
+      onUpdateMenuV2={null}
+      onReorderMenu={enableJson ? setMergedMenuState : null}
+      onReorderMenuV2={enableJsonV2 ? setMergedMenuV2State : null}
+    />
   );
 }
 
-// ─── Menu Display ─────────────────────────────────────────────────────────────
 export function MenuDisplay({
   files, mergedMenu, mergedMenuV2, showMerged, enableJson, enableJsonV2,
   onUpdateFileMenu, onUpdateFileMenuV2,
 }: MenuDisplayProps) {
   const successFiles = files.filter((f) => f.status === 'success' && (f.menu || f.menuV2));
   const [activeFileId, setActiveFileId] = useState<string>('merged');
-  const [mergedMenuState, setMergedMenuState] = useState<MenuData>(mergedMenu);
-  const [mergedMenuV2State, setMergedMenuV2State] = useState<MenuDataV2>(mergedMenuV2);
-
-  useEffect(() => {
-    setMergedMenuState(mergedMenu);
-  }, [mergedMenu]);
-
-  useEffect(() => {
-    setMergedMenuV2State(mergedMenuV2);
-  }, [mergedMenuV2]);
 
   if (successFiles.length === 0) return null;
 
@@ -994,12 +842,19 @@ export function MenuDisplay({
   const activeFile = resolvedId !== 'merged'
     ? successFiles.find((f) => f.id === resolvedId)
     : null;
+  const activeFileHasJson = !!activeFile?.menu;
+  const activeFileHasJsonV2 = !!activeFile?.menuV2;
 
   const tabCount = successFiles.length + (showMerged ? 1 : 0);
 
   const mergedPreviewItems: PreviewItem[] = successFiles
     .filter((f) => f.previewUrl !== null)
     .map((f) => ({ url: f.previewUrl!, label: f.fileName }));
+
+  const mergedStateKey = JSON.stringify({
+    v1: enableJson ? mergedMenu : null,
+    v2: enableJsonV2 ? mergedMenuV2 : null,
+  });
 
   return (
     <div className="menu-display">
@@ -1044,47 +899,42 @@ export function MenuDisplay({
       </div>
 
       {resolvedId === 'merged' && showMerged ? (
-        <SingleMenuView
-          key="merged"
-          menu={enableJson ? mergedMenuState : null}
-          menuV2={enableJsonV2 ? mergedMenuV2State : null}
-          fileName="combined"
-          label={`Combined from ${successFiles.length} files`}
+        <MergedMenuView
+          key={mergedStateKey}
+          mergedMenu={mergedMenu}
+          mergedMenuV2={mergedMenuV2}
+          fileCount={successFiles.length}
           enableJson={enableJson}
           enableJsonV2={enableJsonV2}
           previewItems={mergedPreviewItems}
-          onUpdateMenu={null}
-          onUpdateMenuV2={null}
-          onReorderMenu={enableJson ? setMergedMenuState : null}
-          onReorderMenuV2={enableJsonV2 ? setMergedMenuV2State : null}
         />
       ) : (
         activeFile && (
           <SingleMenuView
             key={activeFile.id}
-            menu={enableJson ? activeFile.menu : null}
-            menuV2={enableJsonV2 ? activeFile.menuV2 : null}
+            menu={activeFileHasJson ? activeFile.menu : null}
+            menuV2={activeFileHasJsonV2 ? activeFile.menuV2 : null}
             fileName={activeFile.fileName}
-            enableJson={enableJson}
-            enableJsonV2={enableJsonV2}
+            enableJson={activeFileHasJson}
+            enableJsonV2={activeFileHasJsonV2}
             previewItems={activeFile.previewUrl ? [{ url: activeFile.previewUrl }] : []}
             onUpdateMenu={
-              enableJson && activeFile.menu
+              activeFileHasJson && activeFile.menu
                 ? (updated) => onUpdateFileMenu(activeFile.id, updated)
                 : null
             }
             onUpdateMenuV2={
-              enableJsonV2 && activeFile.menuV2
+              activeFileHasJsonV2 && activeFile.menuV2
                 ? (updated) => onUpdateFileMenuV2(activeFile.id, updated)
                 : null
             }
             onReorderMenu={
-              enableJson && activeFile.menu
+              activeFileHasJson && activeFile.menu
                 ? (updated) => onUpdateFileMenu(activeFile.id, updated)
                 : null
             }
             onReorderMenuV2={
-              enableJsonV2 && activeFile.menuV2
+              activeFileHasJsonV2 && activeFile.menuV2
                 ? (updated) => onUpdateFileMenuV2(activeFile.id, updated)
                 : null
             }

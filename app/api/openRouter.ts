@@ -1,8 +1,6 @@
 import type { MenuData, MenuDataV2 } from '../types';
 
 // ─── Delay between sequential V1 → V2 calls (ms) ────────────────────────────
-const INTER_CALL_DELAY_MS = 1000;
-
 // ─── Retry config ────────────────────────────────────────────────────────────
 const MAX_RETRIES = 3;
 const RETRY_BASE_DELAY_MS = 2000; // doubles each attempt: 2s → 4s → 8s
@@ -17,9 +15,10 @@ export class OpenRouterError extends Error {
   }
 }
 
+export type ExtractFormat = 'v1' | 'v2';
+
 export interface ExtractOptions {
-  enableJson: boolean;
-  enableJsonV2: boolean;
+  format: ExtractFormat;
 }
 
 export interface ExtractResult {
@@ -132,23 +131,15 @@ export async function extractMenuBoth(
   mimeType: string,
   options: ExtractOptions
 ): Promise<ExtractResult> {
-  const { enableJson, enableJsonV2 } = options;
-
-  let menu: MenuData | null = null;
-  let menuV2: MenuDataV2 | null = null;
-
-  if (enableJson) {
-    menu = await extractV1(base64Image, mimeType);
+  if (options.format === 'v1') {
+    return {
+      menu: await extractV1(base64Image, mimeType),
+      menuV2: null,
+    };
   }
 
-  // Only pause if both calls are being made
-  if (enableJson && enableJsonV2) {
-    await sleep(INTER_CALL_DELAY_MS);
-  }
-
-  if (enableJsonV2) {
-    menuV2 = await extractV2(base64Image, mimeType);
-  }
-
-  return { menu, menuV2 };
+  return {
+    menu: null,
+    menuV2: await extractV2(base64Image, mimeType),
+  };
 }

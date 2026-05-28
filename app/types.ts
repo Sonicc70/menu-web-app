@@ -1,7 +1,7 @@
 // ─── V1 Types ─────────────────────────────────────────────────────────────────
 export interface MenuEntry {
   title: string;
-  price: string | null;
+  price: number | null;
   description: string | null;
 }
 

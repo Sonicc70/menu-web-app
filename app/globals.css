@@ -1,6 +1,6 @@
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=DM+Sans:wght@300;400;500&family=DM+Mono:wght@400;500&display=swap');
 @import 'swiper/css';
 @import 'swiper/css/free-mode';
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=DM+Sans:wght@300;400;500&family=DM+Mono:wght@400;500&display=swap');
 
 :root {
   --ink: #f0ede8;
@@ -703,7 +703,8 @@ body {
   margin-right: 4px;
   white-space: nowrap;
 }
-.format-toggle input[type='checkbox'] {
+.format-toggle input[type='checkbox'],
+.format-toggle input[type='radio'] {
   position: absolute;
   opacity: 0;
   width: 0;

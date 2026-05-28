@@ -4,16 +4,19 @@ export interface ProcessedFile {
   fileName: string;
 }
 
-function fileToBase64(blob: Blob): Promise<string> {
+function loadImage(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      // Strip the data URL prefix to get raw base64
-      resolve(result.split(',')[1]);
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
     };
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.readAsDataURL(blob);
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Failed to load image file'));
+    };
+    image.src = url;
   });
 }
 
@@ -36,29 +39,49 @@ function yieldToMain(): Promise<void> {
 function canvasToBase64UnderLimit(canvas: HTMLCanvasElement): string {
   const MAX_BASE64_LENGTH = 4 * 1024 * 1024; // 4 MB
 
+  function encode(source: HTMLCanvasElement, quality: number): string {
+    return source.toDataURL('image/jpeg', quality).split(',')[1];
+  }
+
   // Step 1 — reduce JPEG quality in steps
   for (const quality of [0.85, 0.75, 0.65, 0.55]) {
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    const base64 = dataUrl.split(',')[1];
+    const base64 = encode(canvas, quality);
     if (base64.length <= MAX_BASE64_LENGTH) return base64;
   }
 
   // Step 2 — quality alone wasn't enough; scale the canvas down.
   // Calculate the linear scale factor from the base64 length ratio,
   // then apply a 5 % safety margin.
-  const oversizeDataUrl = canvas.toDataURL('image/jpeg', 0.55);
-  const oversizeBase64 = oversizeDataUrl.split(',')[1];
+  const oversizeBase64 = encode(canvas, 0.55);
   const factor = Math.sqrt(MAX_BASE64_LENGTH / oversizeBase64.length) * 0.95;
 
-  const scaled = document.createElement('canvas');
+  let scaled = document.createElement('canvas');
   scaled.width = Math.floor(canvas.width * factor);
   scaled.height = Math.floor(canvas.height * factor);
-  const sCtx = scaled.getContext('2d')!;
+  let sCtx = scaled.getContext('2d')!;
   sCtx.fillStyle = '#ffffff';
   sCtx.fillRect(0, 0, scaled.width, scaled.height);
   sCtx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
 
-  return scaled.toDataURL('image/jpeg', 0.80).split(',')[1];
+  for (const quality of [0.80, 0.70, 0.60, 0.50]) {
+    const base64 = encode(scaled, quality);
+    if (base64.length <= MAX_BASE64_LENGTH) return base64;
+  }
+
+  let base64 = encode(scaled, 0.50);
+  while (base64.length > MAX_BASE64_LENGTH) {
+    const next = document.createElement('canvas');
+    next.width = Math.max(1, Math.floor(scaled.width * 0.85));
+    next.height = Math.max(1, Math.floor(scaled.height * 0.85));
+    sCtx = next.getContext('2d')!;
+    sCtx.fillStyle = '#ffffff';
+    sCtx.fillRect(0, 0, next.width, next.height);
+    sCtx.drawImage(scaled, 0, 0, next.width, next.height);
+    scaled = next;
+    base64 = encode(scaled, 0.70);
+  }
+
+  return base64;
 }
 
 async function pdfPageToBase64(file: File): Promise<string> {
@@ -120,6 +143,21 @@ async function pdfPageToBase64(file: File): Promise<string> {
   return canvasToBase64UnderLimit(merged);
 }
 
+async function imageToBase64(file: File): Promise<string> {
+  const image = await loadImage(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0);
+
+  await yieldToMain();
+  return canvasToBase64UnderLimit(canvas);
+}
+
 export async function processFile(file: File): Promise<ProcessedFile> {
   const isPdf = file.type === 'application/pdf';
   const isImage = file.type.startsWith('image/');
@@ -139,6 +177,6 @@ export async function processFile(file: File): Promise<ProcessedFile> {
     return { base64, mimeType: 'image/jpeg', fileName: file.name };
   }
 
-  const base64 = await fileToBase64(file);
-  return { base64, mimeType: file.type, fileName: file.name };
+  const base64 = await imageToBase64(file);
+  return { base64, mimeType: 'image/jpeg', fileName: file.name };
 }
